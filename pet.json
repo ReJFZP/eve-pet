@@ -1,0 +1,24 @@
+{
+  "id": "eve",
+  "name": "EVE",
+  "slug": "eve",
+  "displayName": "EVE",
+  "description": "A tiny movie-faithful EVE robot companion with expressive blue LED eyes, simplified into Codex digital pet style.",
+  "kind": "robot",
+  "tags": ["robot", "sci-fi", "wall-e", "eve"],
+  "vibes": ["friendly", "curious"],
+  "spritesheetPath": "spritesheet.webp",
+  "frameSize": { "width": 192, "height": 208 },
+  "animations": {
+    "idle":    { "row": 0, "frames": 6, "loop": true },
+    "wave":    { "row": 1, "frames": 6, "loop": false },
+    "run":     { "row": 2, "frames": 4, "loop": true },
+    "failed":  { "row": 3, "frames": 4, "loop": true },
+    "review":  { "row": 4, "frames": 4, "loop": true },
+    "jump":    { "row": 5, "frames": 4, "loop": false },
+    "extra1":  { "row": 6, "frames": 4, "loop": true },
+    "extra2":  { "row": 7, "frames": 4, "loop": true }
+  },
+  "defaultAnim": "idle",
+  "loopSpeedMs": 1100
+}

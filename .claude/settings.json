@@ -1,0 +1,16 @@
+{
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "powershell",
+            "args": ["-ExecutionPolicy", "Bypass", "-File", "D:\\ClaudeCodeHome\\eve-pet\\eve\\notify.ps1"]
+          }
+        ]
+      }
+    ]
+  }
+}

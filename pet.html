@@ -1,0 +1,318 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="UTF-8">
+  <style>
+    * { margin: 0; padding: 0; user-select: none; }
+    html, body { background: transparent; overflow: hidden; -webkit-app-region: drag; }
+    canvas { position: absolute; top: 0; left: 0; -webkit-app-region: drag; }
+
+    /* 气泡提示 */
+    #bubble {
+      position: absolute;
+      top: 10px;
+      left: 50%;
+      transform: translateX(-50%);
+      background: rgba(51, 51, 51, 0.88);
+      color: #fff;
+      font-size: 11px;
+      font-family: 'Microsoft YaHei', 'PingFang SC', 'Noto Sans SC', sans-serif;
+      padding: 4px 10px;
+      border-radius: 10px;
+      white-space: nowrap;
+      pointer-events: none;
+      opacity: 0;
+      transition: opacity 0.3s ease;
+      z-index: 10;
+      letter-spacing: 0.5px;
+    }
+    #bubble.show { opacity: 1; }
+    /* 气泡小尾巴 */
+    #bubble::after {
+      content: '';
+      position: absolute;
+      top: 100%;
+      left: 50%;
+      transform: translateX(-50%);
+      width: 0;
+      height: 0;
+      border-left: 5px solid transparent;
+      border-right: 5px solid transparent;
+      border-top: 5px solid rgba(51, 51, 51, 0.88);
+    }
+  </style>
+</head>
+<body>
+  <div id="bubble"></div>
+  <canvas id="petCanvas"></canvas>
+  <script>
+  const canvas = document.getElementById('petCanvas');
+  const ctx = canvas.getContext('2d');
+  ctx.imageSmoothingEnabled = false;  // 保持像素锐利，不模糊
+
+  // 基本尺寸（源精灵图帧尺寸 vs 显示尺寸）
+  let DISPLAY_SCALE = 1/2;       // 显示缩放（可通过托盘调整）
+  let frameWidth = 192;           // 精灵图每帧原始尺寸
+  let frameHeight = 208;
+  let displayWidth = Math.round(frameWidth * DISPLAY_SCALE);
+  let displayHeight = Math.round(frameHeight * DISPLAY_SCALE);
+  canvas.width = displayWidth;
+  canvas.height = displayHeight;
+
+  let petConfig = null;
+  let sprite = new Image();
+  let spriteReady = false;
+  let currentState = 'idle';
+  let currentFrame = 0;
+  let lastTime = 0;
+  let elapsed = 0;
+
+  // 状态机相关
+  let busyLevel = 0;           // 0=空闲, 1=review, 2=run, 3=jump
+  let idleTimer = null;
+  const IDLE_TIMEOUT = 5000;  // 5秒无事件回到idle
+
+  // ===== 气泡提示 =====
+  const bubble = document.getElementById('bubble');
+  let bubbleTimer = null;
+  const BUBBLE_TEXTS = {
+    'tool.write': '正在写入...',
+    'tool.edit': '正在编辑...',
+    'tool.bash': '正在执行...',
+    'tool.task': '正在执行任务...',
+    'tool.read': '正在阅读...',
+    'tool.error': '出错了...',
+  };
+  const BUBBLE_DEFAULT = '工作中...';
+
+  function showBubble(eventType) {
+    bubble.textContent = BUBBLE_TEXTS[eventType] || BUBBLE_DEFAULT;
+    bubble.classList.add('show');
+    clearTimeout(bubbleTimer);
+    bubbleTimer = setTimeout(() => {
+      bubble.classList.remove('show');
+    }, 3000);
+  }
+
+  function hideBubble() {
+    bubble.classList.remove('show');
+    clearTimeout(bubbleTimer);
+  }
+  // ===== 气泡提示结束 =====
+
+  // 加载 pet.json
+  fetch('pet.json')
+    .then(r => r.json())
+    .then(config => {
+      petConfig = config;
+      frameWidth = config.frameSize?.width || 192;
+      frameHeight = config.frameSize?.height || 208;
+      displayWidth = Math.round(frameWidth * DISPLAY_SCALE);
+      displayHeight = Math.round(frameHeight * DISPLAY_SCALE);
+      canvas.width = displayWidth;
+      canvas.height = displayHeight;
+      sprite.src = config.spritesheetPath || 'spritesheet.png';
+    })
+    .catch(() => {
+      sprite.src = 'spritesheet.png';
+    });
+
+  sprite.onload = () => { spriteReady = true; };
+  sprite.onerror = () => {
+    console.warn('精灵图加载失败，使用彩色方块代替');
+    const offCanvas = document.createElement('canvas');
+    offCanvas.width = frameWidth * 9;
+    offCanvas.height = frameHeight * 8;
+    const octx = offCanvas.getContext('2d');
+    const colors = ['#4CAF50','#2196F3','#FF9800','#f44336','#9C27B0','#FFEB3B','#E91E63','#00BCD4'];
+    for (let row = 0; row < 8; row++) {
+      for (let col = 0; col < 9; col++) {
+        octx.fillStyle = colors[row];
+        octx.fillRect(col * frameWidth, row * frameHeight, frameWidth, frameHeight);
+        octx.strokeStyle = '#fff';
+        octx.strokeRect(col * frameWidth + 2, row * frameHeight + 2, frameWidth - 4, frameHeight - 4);
+      }
+    }
+    sprite.src = offCanvas.toDataURL('image/png');
+    sprite.onload = () => { spriteReady = true; };
+  };
+
+  // 事件 → 动画状态 & 忙碌等级
+  function handlePetEvent(eventType) {
+    let newState = currentState;
+
+    switch(eventType) {
+      case 'tool.write':
+      case 'tool.edit':
+        newState = 'review';
+        break;
+      case 'tool.bash':
+      case 'tool.task':
+        newState = 'run';
+        break;
+      case 'tool.read':
+        newState = 'wave';  // 阅读不算忙碌，挥挥手即可
+        break;
+      case 'tool.error':
+        newState = 'failed';
+        break;
+      default:
+        newState = 'review';  // 未知事件也当忙碌
+    }
+
+    // 累加忙碌等级（最高3）
+    if (eventType !== 'tool.read' && eventType !== 'tool.error') {
+      busyLevel = Math.min(busyLevel + 1, 3);
+    } else {
+      busyLevel = 0;
+    }
+    // 根据等级调整动画
+    if (busyLevel >= 3) {
+      newState = 'jump';      // 很忙 → 跳跃
+    } else if (busyLevel >= 2) {
+      newState = 'run';       // 较忙 → 跑动
+    } else if (busyLevel >= 1) {
+      newState = 'review';    // 一般忙碌 → 审视
+    }
+
+    console.log(`事件: ${eventType}, 忙碌等级: ${busyLevel}, 动画: ${newState}`);
+    setState(newState);
+
+    // 显示气泡提示
+    showBubble(eventType);
+
+    // 重置空闲计时器
+    clearTimeout(idleTimer);
+    idleTimer = setTimeout(() => {
+      busyLevel = 0;
+      setState('idle');
+      hideBubble();
+    }, IDLE_TIMEOUT);
+  }
+
+  function setState(state) {
+    if (state && state !== currentState && petConfig?.animations[state]) {
+      currentState = state;
+      currentFrame = 0;
+    }
+  }
+
+  // 事件监听（IPC + 轮询）
+  // IPC 通道（主通道）
+  let lastIpcEvent = { type: null, time: 0 };
+  if (window.petAPI && window.petAPI.onEvent) {
+    window.petAPI.onEvent((event) => {
+      console.log('IPC 收到事件:', event.type);
+      lastIpcEvent = { type: event.type, time: Date.now() };
+      handlePetEvent(event.type);
+    });
+  }
+
+  // 轮询通道（备用，带去重：500ms 内 IPC 已处理的同类型事件跳过）
+  let lastPollId = null;
+  setInterval(() => {
+    if (window.__petEvent && window.__petEvent.id !== lastPollId) {
+      lastPollId = window.__petEvent.id;
+      if (lastIpcEvent.type === window.__petEvent.type && Date.now() - lastIpcEvent.time < 500) {
+        return;
+      }
+      console.log('轮询收到事件:', window.__petEvent.type);
+      handlePetEvent(window.__petEvent.type);
+    }
+  }, 500);
+
+  // ===== 托盘 resize 监听 =====
+  if (window.petAPI && window.petAPI.onResize) {
+    window.petAPI.onResize((newScale) => {
+      DISPLAY_SCALE = newScale;
+      displayWidth = Math.round(frameWidth * DISPLAY_SCALE);
+      displayHeight = Math.round(frameHeight * DISPLAY_SCALE);
+      canvas.width = displayWidth;
+      canvas.height = displayHeight;
+      console.log(`宠物尺寸已调整: scale=${DISPLAY_SCALE}, ${displayWidth}x${displayHeight}`);
+    });
+  }
+
+  // 动画循环 & 叠加特效
+  function animate(timestamp) {
+    if (!lastTime) lastTime = timestamp;
+    elapsed += timestamp - lastTime;
+    lastTime = timestamp;
+
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+    // 画精灵图
+    if (spriteReady && petConfig?.animations) {
+      const anim = petConfig.animations[currentState];
+      if (anim) {
+        const speed = (petConfig.loopSpeedMs || 1100) / anim.frames;
+        if (elapsed > speed) {
+          currentFrame = (currentFrame + 1) % anim.frames;
+          elapsed = 0;
+        }
+        ctx.drawImage(
+          sprite,
+          currentFrame * frameWidth, anim.row * frameHeight,
+          frameWidth, frameHeight,
+          0, 0, canvas.width, canvas.height
+        );
+      }
+    } else {
+      // 备用彩色圆球
+      const colors = { idle: '#4CAF50', review: '#2196F3', run: '#FF9800', jump: '#9C27B0', wave: '#00BCD4', failed: '#f44336' };
+      ctx.fillStyle = colors[currentState] || '#888';
+      ctx.beginPath();
+      ctx.arc(canvas.width/2, canvas.height/2, Math.min(canvas.width,canvas.height)/3, 0, Math.PI*2);
+      ctx.fill();
+      ctx.fillStyle = '#fff';
+      ctx.font = '14px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(currentState, canvas.width/2, canvas.height/2 + 50);
+    }
+
+    // 忙碌/跑动时的特效
+    if (currentState === 'review' || currentState === 'run') {
+      const alpha = 0.4 + 0.3 * Math.sin(timestamp * 0.01);
+      const cx = canvas.width / 2, cy = canvas.height / 2;
+      const radius = Math.min(canvas.width, canvas.height) * 0.45;
+
+      ctx.save();
+      ctx.strokeStyle = `rgba(33, 150, 243, ${alpha})`;
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+      ctx.stroke();
+
+      // 旋转小点
+      const angle = (timestamp * 0.005) % (Math.PI * 2);
+      ctx.fillStyle = '#2196F3';
+      ctx.beginPath();
+      ctx.arc(cx + Math.cos(angle) * radius * 1.15, cy + Math.sin(angle) * radius * 1.15, 4, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // 出错特效
+    if (currentState === 'failed') {
+      ctx.fillStyle = 'rgba(255, 0, 0, 0.3)';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+    }
+
+    // 挥手特效（wave）
+    if (currentState === 'wave') {
+      ctx.fillStyle = 'rgba(0, 188, 212, 0.5)';
+      ctx.font = '24px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('👋', canvas.width/2, canvas.height/4);
+    }
+
+    requestAnimationFrame(animate);
+  }
+
+  requestAnimationFrame(animate);
+
+  // 拖动由 Electron 原生 CSS -webkit-app-region: drag 处理
+  // 不再需要 JS 手动追踪鼠标事件，彻底消除卡顿和 mouseup 丢失 bug
+</script>
+</body>
+</html>
